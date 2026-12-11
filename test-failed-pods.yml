@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aks-rca-test
+---
+# Scenario 1: CrashLoopBackOff (Missing required environment variable / immediate exit)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-worker-crash
+  namespace: aks-rca-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: payment-worker-crash
+  template:
+    metadata:
+      labels:
+        app: payment-worker-crash
+    spec:
+      containers:
+        - name: worker
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              if [ -z "$DB_CONNECTION_STRING" ]; then
+                echo "FATAL: Missing required environment variable DB_CONNECTION_STRING" >&2
+                exit 1
+              fi
+              sleep 3600
+---
+# Scenario 2: OOMKilled (Container exceeds 32Mi memory limit)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cache-loader-oom
+  namespace: aks-rca-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cache-loader-oom
+  template:
+    metadata:
+      labels:
+        app: cache-loader-oom
+    spec:
+      containers:
+        - name: memory-hog
+          image: python:3.11-alpine
+          resources:
+            requests:
+              memory: "16Mi"
+              cpu: "50m"
+            limits:
+              memory: "32Mi"
+              cpu: "100m"
+          command:
+            - python3
+            - -c
+            - |
+              import time
+              data = []
+              while True:
+                  data.append("A" * 1024 * 1024 * 10)
+                  time.sleep(0.5)
+---
+# Scenario 3: ImagePullBackOff (Non-existent container image tag)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-bad-image
+  namespace: aks-rca-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frontend-bad-image
+  template:
+    metadata:
+      labels:
+        app: frontend-bad-image
+    spec:
+      containers:
+        - name: web
+          image: mcr.microsoft.com/azuredocs/aks-helloworld:v999-nonexistent
+          ports:
+            - containerPort: 80

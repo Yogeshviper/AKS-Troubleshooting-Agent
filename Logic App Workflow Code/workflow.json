@@ -1,0 +1,1787 @@
+{
+    "definition": {
+        "metadata": {
+            "notes": {}
+        },
+        "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+        "contentVersion": "1.0.0.0",
+        "triggers": {
+            "When_an_HTTP_request_is_received": {
+                "type": "Request",
+                "kind": "Http",
+                "inputs": {
+                    "method": "POST",
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "requestId": {
+                                "type": "string"
+                            },
+                            "operation": {
+                                "type": "string"
+                            },
+                            "clusterName": {
+                                "type": "string"
+                            },
+                            "subscriptionId": {
+                                "type": "string"
+                            },
+                            "resourceGroup": {
+                                "type": "string"
+                            },
+                            "namespace": {
+                                "type": "string"
+                            },
+                            "resourceName": {
+                                "type": "string"
+                            },
+                            "detailLevel": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "operation"
+                        ]
+                    }
+                }
+            }
+        },
+        "actions": {
+            "Compose_Operation": {
+                "type": "Compose",
+                "inputs": "@toLower(trim(coalesce(triggerBody()?['operation'], 'clusters')))",
+                "runAfter": {}
+            },
+            "Discover_AKS_Clusters": {
+                "type": "Http",
+                "inputs": {
+                    "uri": "https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01",
+                    "method": "POST",
+                    "headers": {
+                        "Content-Type": "application/json"
+                    },
+                    "body": {
+                        "subscriptions": [
+                            "2611858c-37e9-4158-990e-572dbd349687"
+                        ],
+                        "query": "Resources | where type =~ 'microsoft.containerservice/managedclusters' | project name, resourceGroup, subscriptionId, location, fqdn=tostring(properties.fqdn), provisioningState=tostring(properties.provisioningState), powerState=tostring(properties.powerState.code)",
+                        "options": {
+                            "$top": 1000
+                        }
+                    },
+                    "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://management.azure.com/"
+                    }
+                },
+                "runAfter": {
+                    "Compose_Operation": [
+                        "Succeeded"
+                    ]
+                }
+            },
+            "Filter_Selected_Clusters": {
+                "type": "Query",
+                "inputs": {
+                    "from": "@body('Discover_AKS_Clusters')?['data']",
+                    "where": "@and(if(empty(triggerBody()?['clusterName']),true,equals(toLower(item()?['name']),toLower(triggerBody()?['clusterName']))),if(empty(triggerBody()?['subscriptionId']),true,equals(toLower(item()?['subscriptionId']),toLower(triggerBody()?['subscriptionId']))),if(empty(triggerBody()?['resourceGroup']),true,equals(toLower(item()?['resourceGroup']),toLower(triggerBody()?['resourceGroup']))))"
+                },
+                "runAfter": {
+                    "Discover_AKS_Clusters": [
+                        "Succeeded"
+                    ]
+                }
+            },
+            "Check_Missing_Cluster": {
+                "type": "If",
+                "expression": {
+                    "and": [
+                        {
+                            "equals": [
+                                "@empty(triggerBody()?['clusterName'])",
+                                true
+                            ]
+                        },
+                        {
+                            "not": {
+                                "or": [
+                                    {
+                                        "equals": [
+                                            "@outputs('Compose_Operation')",
+                                            "clusters"
+                                        ]
+                                    },
+                                    {
+                                        "equals": [
+                                            "@outputs('Compose_Operation')",
+                                            "clusterstatus"
+                                        ]
+                                    },
+                                    {
+                                        "equals": [
+                                            "@outputs('Compose_Operation')",
+                                            "clusterdetails"
+                                        ]
+                                    },
+                                    {
+                                        "equals": [
+                                            "@outputs('Compose_Operation')",
+                                            "failedpods"
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                "actions": {
+                    "Return_Cluster_Prompt": {
+                        "type": "Response",
+                        "kind": "Http",
+                        "inputs": {
+                            "statusCode": 200,
+                            "body": {
+                                "success": true,
+                                "requiresCluster": true,
+                                "message": "Which AKS cluster would you like to investigate?",
+                                "availableClusters": "@body('Discover_AKS_Clusters')?['data']"
+                            }
+                        }
+                    }
+                },
+                "else": {
+                    "actions": {
+                        "Route_Operation": {
+                            "type": "Switch",
+                            "expression": "@outputs('Compose_Operation')",
+                            "default": {
+                                "actions": {
+                                    "Return_Unsupported_Operation": {
+                                        "type": "Response",
+                                        "kind": "Http",
+                                        "inputs": {
+                                            "statusCode": 200,
+                                            "body": {
+                                                "success": false,
+                                                "operation": "@outputs('Compose_Operation')",
+                                                "status": "unsupported_operation",
+                                                "supportedOperations": [
+                                                    "pods",
+                                                    "podstatus",
+                                                    "poddetails",
+                                                    "failedpods",
+                                                    "namespaces",
+                                                    "warningevents",
+                                                    "events",
+                                                    "clusterhealth",
+                                                    "health",
+                                                    "nodecpu",
+                                                    "nodememory",
+                                                    "podcpu",
+                                                    "podmemory",
+                                                    "containercpu",
+                                                    "containermemory",
+                                                    "getPodRCA"
+                                                ],
+                                                "message": "This operation is not implemented in this read-only workflow."
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            "cases": {
+                                "Clusters": {
+                                    "actions": {
+                                        "Return_Cluster_List": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "body": {
+                                                    "success": true,
+                                                    "operation": "clusters",
+                                                    "clusterCount": "@length(body('Discover_AKS_Clusters')?['data'])",
+                                                    "clusters": "@body('Discover_AKS_Clusters')?['data']"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "case": "clusters"
+                                },
+                                "ClusterStatus": {
+                                    "actions": {
+                                        "ClusterStatus_Return_Cluster_Details": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "body": {
+                                                    "success": true,
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterCount": "@length(body('Filter_Selected_Clusters'))",
+                                                    "clusters": "@body('Filter_Selected_Clusters')"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "case": "clusterstatus"
+                                },
+                                "ClusterDetails": {
+                                    "actions": {
+                                        "ClusterDetails_Return_Cluster_Details": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "body": {
+                                                    "success": true,
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterCount": "@length(body('Filter_Selected_Clusters'))",
+                                                    "clusters": "@body('Filter_Selected_Clusters')"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "case": "clusterdetails"
+                                },
+                                "Prom_nodecpu": {
+                                    "actions": {
+                                        "Prom_nodecpu_Compose_PromQL": {
+                                            "type": "Compose",
+                                            "inputs": "@if(equals(outputs('Compose_Operation'),'nodecpu'),concat('100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",mode=\"idle\"}[5m])))'),if(equals(outputs('Compose_Operation'),'nodememory'),concat('100 * (1 - (node_memory_MemAvailable_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"} / node_memory_MemTotal_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"}))'),if(equals(outputs('Compose_Operation'),'podcpu'),concat('sum by (namespace,pod) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),if(equals(outputs('Compose_Operation'),'podmemory'),concat('sum by (namespace,pod) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'),if(equals(outputs('Compose_Operation'),'containercpu'),concat('sum by (namespace,pod,container) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),concat('sum by (namespace,pod,container) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'))))))"
+                                        },
+                                        "Prom_nodecpu_HTTP_Prometheus": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "@concat('https://defaultazuremonitorworkspace-cin-dyf5abbeeubrfrbg.centralindia.prometheus.monitor.azure.com/api/v1/query?query=', uriComponent(outputs('Prom_nodecpu_Compose_PromQL')))",
+                                                "method": "GET",
+                                                "headers": {
+                                                    "Accept": "application/json"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://prometheus.monitor.azure.com"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_nodecpu_Compose_PromQL": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_nodecpu_Return_Prometheus_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@triggerBody()?['clusterName']",
+                                                    "resultType": "@body('Prom_nodecpu_HTTP_Prometheus')?['data']?['resultType']",
+                                                    "unit": "@if(or(equals(outputs('Compose_Operation'),'nodecpu'),equals(outputs('Compose_Operation'),'nodememory')),'percent',if(or(equals(outputs('Compose_Operation'),'podcpu'),equals(outputs('Compose_Operation'),'containercpu')),'millicores','bytes'))",
+                                                    "data": "@body('Prom_nodecpu_HTTP_Prometheus')?['data']?['result']",
+                                                    "query": "@outputs('Prom_nodecpu_Compose_PromQL')",
+                                                    "note": "CPU queries use a 5-minute rate window. Node CPU and memory are percentages; pod/container CPU is in millicores; pod/container memory is in bytes. Empty results can mean no matching series or a different label schema."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_nodecpu_HTTP_Prometheus": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_nodecpu_Return_Prometheus_Error": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 502,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": false,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "status": "prometheus_query_failed",
+                                                    "error": "@coalesce(actions('Prom_nodecpu_HTTP_Prometheus')?['error']?['message'],'Prometheus request failed. Check managed identity authentication, Monitoring Data Reader assignment, endpoint and query.')"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_nodecpu_HTTP_Prometheus": [
+                                                    "Failed",
+                                                    "TimedOut"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "nodecpu"
+                                },
+                                "Prom_nodememory": {
+                                    "actions": {
+                                        "Prom_nodememory_Compose_PromQL": {
+                                            "type": "Compose",
+                                            "inputs": "@if(equals(outputs('Compose_Operation'),'nodecpu'),concat('100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",mode=\"idle\"}[5m])))'),if(equals(outputs('Compose_Operation'),'nodememory'),concat('100 * (1 - (node_memory_MemAvailable_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"} / node_memory_MemTotal_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"}))'),if(equals(outputs('Compose_Operation'),'podcpu'),concat('sum by (namespace,pod) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),if(equals(outputs('Compose_Operation'),'podmemory'),concat('sum by (namespace,pod) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'),if(equals(outputs('Compose_Operation'),'containercpu'),concat('sum by (namespace,pod,container) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),concat('sum by (namespace,pod,container) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'))))))"
+                                        },
+                                        "Prom_nodememory_HTTP_Prometheus": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "@concat('https://defaultazuremonitorworkspace-cin-dyf5abbeeubrfrbg.centralindia.prometheus.monitor.azure.com/api/v1/query?query=', uriComponent(outputs('Prom_nodememory_Compose_PromQL')))",
+                                                "method": "GET",
+                                                "headers": {
+                                                    "Accept": "application/json"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://prometheus.monitor.azure.com"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_nodememory_Compose_PromQL": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_nodememory_Return_Prometheus_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@triggerBody()?['clusterName']",
+                                                    "resultType": "@body('Prom_nodememory_HTTP_Prometheus')?['data']?['resultType']",
+                                                    "unit": "@if(or(equals(outputs('Compose_Operation'),'nodecpu'),equals(outputs('Compose_Operation'),'nodememory')),'percent',if(or(equals(outputs('Compose_Operation'),'podcpu'),equals(outputs('Compose_Operation'),'containercpu')),'millicores','bytes'))",
+                                                    "data": "@body('Prom_nodememory_HTTP_Prometheus')?['data']?['result']",
+                                                    "query": "@outputs('Prom_nodememory_Compose_PromQL')",
+                                                    "note": "CPU queries use a 5-minute rate window. Node CPU and memory are percentages; pod/container CPU is in millicores; pod/container memory is in bytes. Empty results can mean no matching series or a different label schema."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_nodememory_HTTP_Prometheus": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_nodememory_Return_Prometheus_Error": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 502,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": false,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "status": "prometheus_query_failed",
+                                                    "error": "@coalesce(actions('Prom_nodememory_HTTP_Prometheus')?['error']?['message'],'Prometheus request failed. Check managed identity authentication, Monitoring Data Reader assignment, endpoint and query.')"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_nodememory_HTTP_Prometheus": [
+                                                    "Failed",
+                                                    "TimedOut"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "nodememory"
+                                },
+                                "Prom_podcpu": {
+                                    "actions": {
+                                        "Prom_podcpu_Compose_PromQL": {
+                                            "type": "Compose",
+                                            "inputs": "@if(equals(outputs('Compose_Operation'),'nodecpu'),concat('100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",mode=\"idle\"}[5m])))'),if(equals(outputs('Compose_Operation'),'nodememory'),concat('100 * (1 - (node_memory_MemAvailable_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"} / node_memory_MemTotal_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"}))'),if(equals(outputs('Compose_Operation'),'podcpu'),concat('sum by (namespace,pod) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),if(equals(outputs('Compose_Operation'),'podmemory'),concat('sum by (namespace,pod) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'),if(equals(outputs('Compose_Operation'),'containercpu'),concat('sum by (namespace,pod,container) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),concat('sum by (namespace,pod,container) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'))))))"
+                                        },
+                                        "Prom_podcpu_HTTP_Prometheus": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "@concat('https://defaultazuremonitorworkspace-cin-dyf5abbeeubrfrbg.centralindia.prometheus.monitor.azure.com/api/v1/query?query=', uriComponent(outputs('Prom_podcpu_Compose_PromQL')))",
+                                                "method": "GET",
+                                                "headers": {
+                                                    "Accept": "application/json"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://prometheus.monitor.azure.com"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_podcpu_Compose_PromQL": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_podcpu_Return_Prometheus_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@triggerBody()?['clusterName']",
+                                                    "resultType": "@body('Prom_podcpu_HTTP_Prometheus')?['data']?['resultType']",
+                                                    "unit": "@if(or(equals(outputs('Compose_Operation'),'nodecpu'),equals(outputs('Compose_Operation'),'nodememory')),'percent',if(or(equals(outputs('Compose_Operation'),'podcpu'),equals(outputs('Compose_Operation'),'containercpu')),'millicores','bytes'))",
+                                                    "data": "@body('Prom_podcpu_HTTP_Prometheus')?['data']?['result']",
+                                                    "query": "@outputs('Prom_podcpu_Compose_PromQL')",
+                                                    "note": "CPU queries use a 5-minute rate window. Node CPU and memory are percentages; pod/container CPU is in millicores; pod/container memory is in bytes. Empty results can mean no matching series or a different label schema."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_podcpu_HTTP_Prometheus": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_podcpu_Return_Prometheus_Error": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 502,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": false,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "status": "prometheus_query_failed",
+                                                    "error": "@coalesce(actions('Prom_podcpu_HTTP_Prometheus')?['error']?['message'],'Prometheus request failed. Check managed identity authentication, Monitoring Data Reader assignment, endpoint and query.')"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_podcpu_HTTP_Prometheus": [
+                                                    "Failed",
+                                                    "TimedOut"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "podcpu"
+                                },
+                                "Prom_podmemory": {
+                                    "actions": {
+                                        "Prom_podmemory_Compose_PromQL": {
+                                            "type": "Compose",
+                                            "inputs": "@if(equals(outputs('Compose_Operation'),'nodecpu'),concat('100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",mode=\"idle\"}[5m])))'),if(equals(outputs('Compose_Operation'),'nodememory'),concat('100 * (1 - (node_memory_MemAvailable_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"} / node_memory_MemTotal_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"}))'),if(equals(outputs('Compose_Operation'),'podcpu'),concat('sum by (namespace,pod) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),if(equals(outputs('Compose_Operation'),'podmemory'),concat('sum by (namespace,pod) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'),if(equals(outputs('Compose_Operation'),'containercpu'),concat('sum by (namespace,pod,container) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),concat('sum by (namespace,pod,container) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'))))))"
+                                        },
+                                        "Prom_podmemory_HTTP_Prometheus": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "@concat('https://defaultazuremonitorworkspace-cin-dyf5abbeeubrfrbg.centralindia.prometheus.monitor.azure.com/api/v1/query?query=', uriComponent(outputs('Prom_podmemory_Compose_PromQL')))",
+                                                "method": "GET",
+                                                "headers": {
+                                                    "Accept": "application/json"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://prometheus.monitor.azure.com"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_podmemory_Compose_PromQL": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_podmemory_Return_Prometheus_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@triggerBody()?['clusterName']",
+                                                    "resultType": "@body('Prom_podmemory_HTTP_Prometheus')?['data']?['resultType']",
+                                                    "unit": "@if(or(equals(outputs('Compose_Operation'),'nodecpu'),equals(outputs('Compose_Operation'),'nodememory')),'percent',if(or(equals(outputs('Compose_Operation'),'podcpu'),equals(outputs('Compose_Operation'),'containercpu')),'millicores','bytes'))",
+                                                    "data": "@body('Prom_podmemory_HTTP_Prometheus')?['data']?['result']",
+                                                    "query": "@outputs('Prom_podmemory_Compose_PromQL')",
+                                                    "note": "CPU queries use a 5-minute rate window. Node CPU and memory are percentages; pod/container CPU is in millicores; pod/container memory is in bytes. Empty results can mean no matching series or a different label schema."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_podmemory_HTTP_Prometheus": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_podmemory_Return_Prometheus_Error": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 502,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": false,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "status": "prometheus_query_failed",
+                                                    "error": "@coalesce(actions('Prom_podmemory_HTTP_Prometheus')?['error']?['message'],'Prometheus request failed. Check managed identity authentication, Monitoring Data Reader assignment, endpoint and query.')"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_podmemory_HTTP_Prometheus": [
+                                                    "Failed",
+                                                    "TimedOut"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "podmemory"
+                                },
+                                "Prom_containercpu": {
+                                    "actions": {
+                                        "Prom_containercpu_Compose_PromQL": {
+                                            "type": "Compose",
+                                            "inputs": "@if(equals(outputs('Compose_Operation'),'nodecpu'),concat('100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",mode=\"idle\"}[5m])))'),if(equals(outputs('Compose_Operation'),'nodememory'),concat('100 * (1 - (node_memory_MemAvailable_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"} / node_memory_MemTotal_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"}))'),if(equals(outputs('Compose_Operation'),'podcpu'),concat('sum by (namespace,pod) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),if(equals(outputs('Compose_Operation'),'podmemory'),concat('sum by (namespace,pod) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'),if(equals(outputs('Compose_Operation'),'containercpu'),concat('sum by (namespace,pod,container) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),concat('sum by (namespace,pod,container) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'))))))"
+                                        },
+                                        "Prom_containercpu_HTTP_Prometheus": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "@concat('https://defaultazuremonitorworkspace-cin-dyf5abbeeubrfrbg.centralindia.prometheus.monitor.azure.com/api/v1/query?query=', uriComponent(outputs('Prom_containercpu_Compose_PromQL')))",
+                                                "method": "GET",
+                                                "headers": {
+                                                    "Accept": "application/json"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://prometheus.monitor.azure.com"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_containercpu_Compose_PromQL": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_containercpu_Return_Prometheus_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@triggerBody()?['clusterName']",
+                                                    "resultType": "@body('Prom_containercpu_HTTP_Prometheus')?['data']?['resultType']",
+                                                    "unit": "@if(or(equals(outputs('Compose_Operation'),'nodecpu'),equals(outputs('Compose_Operation'),'nodememory')),'percent',if(or(equals(outputs('Compose_Operation'),'podcpu'),equals(outputs('Compose_Operation'),'containercpu')),'millicores','bytes'))",
+                                                    "data": "@body('Prom_containercpu_HTTP_Prometheus')?['data']?['result']",
+                                                    "query": "@outputs('Prom_containercpu_Compose_PromQL')",
+                                                    "note": "CPU queries use a 5-minute rate window. Node CPU and memory are percentages; pod/container CPU is in millicores; pod/container memory is in bytes. Empty results can mean no matching series or a different label schema."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_containercpu_HTTP_Prometheus": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_containercpu_Return_Prometheus_Error": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 502,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": false,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "status": "prometheus_query_failed",
+                                                    "error": "@coalesce(actions('Prom_containercpu_HTTP_Prometheus')?['error']?['message'],'Prometheus request failed. Check managed identity authentication, Monitoring Data Reader assignment, endpoint and query.')"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_containercpu_HTTP_Prometheus": [
+                                                    "Failed",
+                                                    "TimedOut"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "containercpu"
+                                },
+                                "Prom_containermemory": {
+                                    "actions": {
+                                        "Prom_containermemory_Compose_PromQL": {
+                                            "type": "Compose",
+                                            "inputs": "@if(equals(outputs('Compose_Operation'),'nodecpu'),concat('100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",mode=\"idle\"}[5m])))'),if(equals(outputs('Compose_Operation'),'nodememory'),concat('100 * (1 - (node_memory_MemAvailable_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"} / node_memory_MemTotal_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\"}))'),if(equals(outputs('Compose_Operation'),'podcpu'),concat('sum by (namespace,pod) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),if(equals(outputs('Compose_Operation'),'podmemory'),concat('sum by (namespace,pod) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'),if(equals(outputs('Compose_Operation'),'containercpu'),concat('sum by (namespace,pod,container) (rate(container_cpu_usage_seconds_total{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"}[5m])) * 1000'),concat('sum by (namespace,pod,container) (container_memory_working_set_bytes{cluster=\"',replace(coalesce(triggerBody()?['clusterName'], ''), '\"', '\\\\\"'),'\",container!=\"\",pod!=\"\"})'))))))"
+                                        },
+                                        "Prom_containermemory_HTTP_Prometheus": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "@concat('https://defaultazuremonitorworkspace-cin-dyf5abbeeubrfrbg.centralindia.prometheus.monitor.azure.com/api/v1/query?query=', uriComponent(outputs('Prom_containermemory_Compose_PromQL')))",
+                                                "method": "GET",
+                                                "headers": {
+                                                    "Accept": "application/json"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://prometheus.monitor.azure.com"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_containermemory_Compose_PromQL": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_containermemory_Return_Prometheus_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@triggerBody()?['clusterName']",
+                                                    "resultType": "@body('Prom_containermemory_HTTP_Prometheus')?['data']?['resultType']",
+                                                    "unit": "@if(or(equals(outputs('Compose_Operation'),'nodecpu'),equals(outputs('Compose_Operation'),'nodememory')),'percent',if(or(equals(outputs('Compose_Operation'),'podcpu'),equals(outputs('Compose_Operation'),'containercpu')),'millicores','bytes'))",
+                                                    "data": "@body('Prom_containermemory_HTTP_Prometheus')?['data']?['result']",
+                                                    "query": "@outputs('Prom_containermemory_Compose_PromQL')",
+                                                    "note": "CPU queries use a 5-minute rate window. Node CPU and memory are percentages; pod/container CPU is in millicores; pod/container memory is in bytes. Empty results can mean no matching series or a different label schema."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_containermemory_HTTP_Prometheus": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Prom_containermemory_Return_Prometheus_Error": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 502,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": false,
+                                                    "source": "AzureMonitorManagedPrometheus",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "status": "prometheus_query_failed",
+                                                    "error": "@coalesce(actions('Prom_containermemory_HTTP_Prometheus')?['error']?['message'],'Prometheus request failed. Check managed identity authentication, Monitoring Data Reader assignment, endpoint and query.')"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Prom_containermemory_HTTP_Prometheus": [
+                                                    "Failed",
+                                                    "TimedOut"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "containermemory"
+                                },
+                                "GetPodRCA": {
+                                    "actions": {
+                                        "Validate_RCA_Inputs": {
+                                            "type": "If",
+                                            "expression": {
+                                                "and": [
+                                                    {
+                                                        "equals": [
+                                                            "@empty(triggerBody()?['namespace'])",
+                                                            false
+                                                        ]
+                                                    },
+                                                    {
+                                                        "equals": [
+                                                            "@empty(triggerBody()?['resourceName'])",
+                                                            false
+                                                        ]
+                                                    }
+                                                ]
+                                            },
+                                            "actions": {
+                                                "HTTP_RCA_Evidence": {
+                                                    "type": "Http",
+                                                    "inputs": {
+                                                        "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                        "method": "POST",
+                                                        "headers": {
+                                                            "Content-Type": "application/json"
+                                                        },
+                                                        "body": {
+                                                            "query": "@{concat('let selectedCluster = ''', triggerBody()?['clusterName'], ''';', decodeUriComponent('%0A'), 'let selectedNamespace = ''', triggerBody()?['namespace'], ''';', decodeUriComponent('%0A'), 'let selectedPod = ''', triggerBody()?['resourceName'], ''';', decodeUriComponent('%0A'), 'let PodEvidence = KubePodInventory', decodeUriComponent('%0A'), '| where TimeGenerated > ago(2h)', decodeUriComponent('%0A'), '| where ClusterName =~ selectedCluster and Namespace =~ selectedNamespace and Name =~ selectedPod', decodeUriComponent('%0A'), '| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName', decodeUriComponent('%0A'), '| project TimeGenerated, ClusterName, Namespace, PodName=Name, PodStatus, ContainerName, ContainerStatus, ContainerStatusReason, ContainerRestartCount, Computer, ContainerID', decodeUriComponent('%0A'), '| summarize Items=make_list(pack(''TimeGenerated'',TimeGenerated,''ClusterName'',ClusterName,''Namespace'',Namespace,''PodName'',PodName,''PodStatus'',PodStatus,''ContainerName'',ContainerName,''ContainerStatus'',ContainerStatus,''ContainerStatusReason'',ContainerStatusReason,''ContainerRestartCount'',ContainerRestartCount,''Computer'',Computer,''ContainerID'',ContainerID));', decodeUriComponent('%0A'), 'let EventEvidence = KubeEvents', decodeUriComponent('%0A'), '| where TimeGenerated > ago(6h)', decodeUriComponent('%0A'), '| where ClusterName =~ selectedCluster and Namespace =~ selectedNamespace and Name =~ selectedPod', decodeUriComponent('%0A'), '| project TimeGenerated, KubeEventType, Reason, Message, Count, Name, Namespace', decodeUriComponent('%0A'), '| summarize Items=make_list(pack(''TimeGenerated'',TimeGenerated,''EventType'',KubeEventType,''Reason'',Reason,''Message'',Message,''Count'',Count,''PodName'',Name,''Namespace'',Namespace));', decodeUriComponent('%0A'), 'let LogEvidence = ContainerLogV2', decodeUriComponent('%0A'), '| where TimeGenerated > ago(2h)', decodeUriComponent('%0A'), '| where PodNamespace =~ selectedNamespace and PodName =~ selectedPod', decodeUriComponent('%0A'), '| project TimeGenerated, PodNamespace, PodName, ContainerName, LogMessage', decodeUriComponent('%0A'), '| top 100 by TimeGenerated desc', decodeUriComponent('%0A'), '| summarize Items=make_list(pack(''TimeGenerated'',TimeGenerated,''Namespace'',PodNamespace,''PodName'',PodName,''ContainerName'',ContainerName,''LogMessage'',LogMessage));', decodeUriComponent('%0A'), 'print result=tostring(pack(''podInventory'', coalesce(toscalar(PodEvidence), dynamic([])), ''events'', coalesce(toscalar(EventEvidence), dynamic([])), ''containerLogs'', coalesce(toscalar(LogEvidence), dynamic([]))))')}"
+                                                        },
+                                                        "authentication": {
+                                                            "type": "ManagedServiceIdentity",
+                                                            "audience": "https://api.loganalytics.io"
+                                                        }
+                                                    },
+                                                    "runtimeConfiguration": {
+                                                        "contentTransfer": {
+                                                            "transferMode": "Chunked"
+                                                        }
+                                                    }
+                                                },
+                                                "Parse_RCA_Evidence": {
+                                                    "type": "ParseJson",
+                                                    "inputs": {
+                                                        "content": "@body('HTTP_RCA_Evidence')",
+                                                        "schema": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                                "tables": {
+                                                                    "type": "array",
+                                                                    "items": {
+                                                                        "type": "object",
+                                                                        "properties": {
+                                                                            "rows": {
+                                                                                "type": "array",
+                                                                                "items": {
+                                                                                    "type": "array",
+                                                                                    "items": {}
+                                                                                }
+                                                                            }
+                                                                        },
+                                                                        "required": [
+                                                                            "rows"
+                                                                        ]
+                                                                    }
+                                                                }
+                                                            },
+                                                            "required": [
+                                                                "tables"
+                                                            ]
+                                                        }
+                                                    },
+                                                    "runAfter": {
+                                                        "HTTP_RCA_Evidence": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                },
+                                                "Compose_RCA_Evidence": {
+                                                    "type": "Compose",
+                                                    "inputs": "@json(coalesce(body('Parse_RCA_Evidence')?['tables']?[0]?['rows']?[0]?[0], '{}'))",
+                                                    "runAfter": {
+                                                        "Parse_RCA_Evidence": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                },
+                                                "Return_RCA_Evidence": {
+                                                    "type": "Response",
+                                                    "kind": "Http",
+                                                    "inputs": {
+                                                        "statusCode": 200,
+                                                        "headers": {
+                                                            "Content-Type": "application/json"
+                                                        },
+                                                        "body": {
+                                                            "success": true,
+                                                            "source": "LogAnalytics",
+                                                            "operation": "getPodRCA",
+                                                            "clusterName": "@triggerBody()?['clusterName']",
+                                                            "namespace": "@triggerBody()?['namespace']",
+                                                            "podName": "@triggerBody()?['resourceName']",
+                                                            "evidence": "@outputs('Compose_RCA_Evidence')",
+                                                            "instruction": "Evidence only. Determine RCA only from returned evidence. If evidence is insufficient, report that the root cause is unconfirmed. Do not perform remediation."
+                                                        }
+                                                    },
+                                                    "runAfter": {
+                                                        "Compose_RCA_Evidence": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                }
+                                            },
+                                            "else": {
+                                                "actions": {
+                                                    "Return_RCA_Required_Fields": {
+                                                        "type": "Response",
+                                                        "kind": "Http",
+                                                        "inputs": {
+                                                            "statusCode": 400,
+                                                            "body": {
+                                                                "success": false,
+                                                                "operation": "getPodRCA",
+                                                                "message": "namespace and resourceName (pod name) are required. clusterName is required as well."
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "case": "getpodrca"
+                                },
+                                "Log_pods": {
+                                    "actions": {
+                                        "Log_pods_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_pods_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_pods_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_pods_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_pods_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_pods_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_pods_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_pods_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_pods_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_pods_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "pods"
+                                },
+                                "Log_podstatus": {
+                                    "actions": {
+                                        "Log_podstatus_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_podstatus_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_podstatus_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_podstatus_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_podstatus_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_podstatus_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_podstatus_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_podstatus_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_podstatus_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_podstatus_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "podstatus"
+                                },
+                                "Log_poddetails": {
+                                    "actions": {
+                                        "Log_poddetails_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_poddetails_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_poddetails_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_poddetails_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_poddetails_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_poddetails_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_poddetails_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_poddetails_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_poddetails_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_poddetails_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "poddetails"
+                                },
+                                "Log_failedpods": {
+                                    "actions": {
+                                        "Log_failedpods_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_failedpods_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_failedpods_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_failedpods_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_failedpods_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_failedpods_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_failedpods_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_failedpods_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_failedpods_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_failedpods_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "failedpods"
+                                },
+                                "Log_namespaces": {
+                                    "actions": {
+                                        "Log_namespaces_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_namespaces_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_namespaces_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_namespaces_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_namespaces_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_namespaces_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_namespaces_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_namespaces_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_namespaces_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_namespaces_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "namespaces"
+                                },
+                                "Log_warningevents": {
+                                    "actions": {
+                                        "Log_warningevents_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_warningevents_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_warningevents_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_warningevents_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_warningevents_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_warningevents_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_warningevents_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_warningevents_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_warningevents_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_warningevents_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "warningevents"
+                                },
+                                "Log_events": {
+                                    "actions": {
+                                        "Log_events_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_events_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_events_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_events_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_events_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_events_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_events_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_events_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_events_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_events_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "events"
+                                },
+                                "Log_clusterhealth": {
+                                    "actions": {
+                                        "Log_clusterhealth_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_clusterhealth_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_clusterhealth_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_clusterhealth_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_clusterhealth_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_clusterhealth_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_clusterhealth_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_clusterhealth_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_clusterhealth_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_clusterhealth_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "clusterhealth"
+                                },
+                                "Log_health": {
+                                    "actions": {
+                                        "Log_health_HTTP_Log_Analytics": {
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://api.loganalytics.azure.com/v1/workspaces/f7abc07e-249a-4943-9643-458d684b4ecd/query",
+                                                "method": "POST",
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "query": "let op = tolower('@{outputs('Compose_Operation')}');\nlet selectedCluster = '@{replace(coalesce(triggerBody()?['clusterName'], ''), '''', '''''')}';\nlet selectedNamespace = '@{replace(coalesce(triggerBody()?['namespace'], ''), '''', '''''')}';\nlet selectedResource = '@{replace(coalesce(triggerBody()?['resourceName'], ''), '''', '''''')}';\nlet LatestPods = KubePodInventory\n| where TimeGenerated > ago(30m)\n| summarize arg_max(TimeGenerated, *) by ClusterId, Namespace, Name, ContainerName\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| where isempty(selectedResource) or Name =~ selectedResource;\nlet PodRows = LatestPods\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet FailedRows = LatestPods\n| where PodStatus !in~ ('Running','Succeeded')\n   or (ContainerStatus =~ 'waiting' and ContainerStatusReason in~ ('CrashLoopBackOff','ImagePullBackOff','ErrImagePull','CreateContainerConfigError','CreateContainerError'))\n   or (ContainerStatus =~ 'terminated' and ContainerStatusReason !in~ ('Completed'))\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'PodName',Name,'PodStatus',PodStatus,'ContainerName',ContainerName,'ContainerStatus',ContainerStatus,'Reason',ContainerStatusReason,'RestartCount',ContainerRestartCount))\n| project Items;\nlet NamespaceRows = LatestPods\n| summarize by ClusterName, Namespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace))\n| project Items;\nlet SummaryRows = LatestPods\n| summarize TotalPods=dcount(Name),\n            RunningPods=dcountif(Name,PodStatus =~ 'Running'),\n            SucceededPods=dcountif(Name,PodStatus =~ 'Succeeded'),\n            PendingPods=dcountif(Name,PodStatus =~ 'Pending'),\n            FailedPods=dcountif(Name,PodStatus =~ 'Failed')\n  by ClusterName\n| summarize Items=make_list(pack('ClusterName',ClusterName,'TotalPods',TotalPods,'RunningPods',RunningPods,'SucceededPods',SucceededPods,'PendingPods',PendingPods,'FailedPods',FailedPods))\n| project Items;\nlet EventRows = KubeEvents\n| where TimeGenerated > ago(6h)\n| where KubeEventType =~ 'Warning'\n| where isempty(selectedCluster) or ClusterName =~ selectedCluster\n| where isempty(selectedNamespace) or Namespace =~ selectedNamespace\n| summarize Items=make_list(pack('ClusterName',ClusterName,'Namespace',Namespace,'Resource',Name,'Reason',Reason,'Count',Count,'Message',Message,'TimeGenerated',TimeGenerated))\n| project Items;\nlet MetricRows = InsightsMetrics\n| where TimeGenerated > ago(30m)\n| where Namespace in~ ('Insights.container/nodes','Insights.container/pods','Insights.container/containers')\n| where (op contains 'cpu' and tolower(Name) contains 'cpu')\n    or (op contains 'memory' and tolower(Name) contains 'memory')\n    or (op == 'nodemetrics' and Namespace =~ 'Insights.container/nodes')\n    or (op == 'podmetrics' and Namespace =~ 'Insights.container/pods')\n    or (op == 'containermetrics' and Namespace =~ 'Insights.container/containers')\n| extend MetricTags = todynamic(Tags)\n| extend KubeNamespace = tostring(MetricTags['namespace']),\n         NodeName = tostring(MetricTags['nodeName']),\n         PodName = tostring(MetricTags['podName']),\n         ContainerName = tostring(MetricTags['containerName'])\n| where isempty(selectedCluster) or tostring(MetricTags) contains selectedCluster or Computer contains selectedCluster\n| where isempty(selectedNamespace) or KubeNamespace =~ selectedNamespace\n| where isempty(selectedResource)\n    or NodeName =~ selectedResource\n    or PodName =~ selectedResource\n    or ContainerName =~ selectedResource\n| project TimeGenerated, MetricNamespace=Namespace, MetricName=Name, Value=Val,\n          Computer, KubernetesNamespace=KubeNamespace, NodeName, PodName, ContainerName,\n          Tags=MetricTags\n| order by TimeGenerated desc\n| take 500\n| summarize Items=make_list(pack('TimeGenerated',TimeGenerated,'MetricNamespace',MetricNamespace,'MetricName',MetricName,'Value',Value,'Computer',Computer,'KubernetesNamespace',KubernetesNamespace,'NodeName',NodeName,'PodName',PodName,'ContainerName',ContainerName,'Tags',Tags))\n| project Items;\nprint result = case(\n    op == 'pods' or op == 'podstatus' or op == 'poddetails', tostring(coalesce(toscalar(PodRows), dynamic([]))),\n    op == 'failedpods', tostring(coalesce(toscalar(FailedRows), dynamic([]))),\n    op == 'namespaces', tostring(coalesce(toscalar(NamespaceRows), dynamic([]))),\n    op == 'warningevents' or op == 'events', tostring(coalesce(toscalar(EventRows), dynamic([]))),\n    op == 'clusterhealth' or op == 'health', tostring(coalesce(toscalar(SummaryRows), dynamic([]))),\n    op contains 'cpu' or op contains 'memory' or op in ('nodemetrics','podmetrics','containermetrics'), tostring(coalesce(toscalar(MetricRows), dynamic([]))),\n    '[]'\n)"
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity",
+                                                    "audience": "https://api.loganalytics.io"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Log_health_Parse_JSON": {
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('Log_health_HTTP_Log_Analytics')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "tables": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "columns": {
+                                                                        "type": "array"
+                                                                    },
+                                                                    "rows": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                            "type": "array",
+                                                                            "items": {}
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "rows"
+                                                                ]
+                                                            }
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "tables"
+                                                    ]
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_health_HTTP_Log_Analytics": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_health_Compose_Result": {
+                                            "type": "Compose",
+                                            "inputs": "@json(coalesce(body('Log_health_Parse_JSON')?['tables']?[0]?['rows']?[0]?[0], '[]'))",
+                                            "runAfter": {
+                                                "Log_health_Parse_JSON": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        },
+                                        "Log_health_Return_Log_Analytics_Result": {
+                                            "type": "Response",
+                                            "kind": "Http",
+                                            "inputs": {
+                                                "statusCode": 200,
+                                                "headers": {
+                                                    "Content-Type": "application/json"
+                                                },
+                                                "body": {
+                                                    "success": true,
+                                                    "source": "LogAnalytics",
+                                                    "operation": "@outputs('Compose_Operation')",
+                                                    "clusterName": "@coalesce(triggerBody()?['clusterName'],'ALL')",
+                                                    "data": "@outputs('Log_health_Compose_Result')",
+                                                    "note": "This response contains Log Analytics data for pod inventory, observed namespaces, events and cluster health. CPU and memory operations are served separately from Azure Monitor Managed Prometheus. Namespace results are observed namespaces from recent KubePodInventory only; empty namespaces may not appear. Failed pod results use current state, not historical restart count alone."
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Log_health_Compose_Result": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "case": "health"
+                                }
+                            }
+                        }
+                    }
+                },
+                "runAfter": {
+                    "Filter_Selected_Clusters": [
+                        "Succeeded"
+                    ]
+                }
+            }
+        },
+        "outputs": {},
+        "parameters": {
+            "$connections": {
+                "type": "Object",
+                "defaultValue": {}
+            }
+        }
+    },
+    "parameters": {
+        "$connections": {
+            "type": "Object",
+            "value": {}
+        }
+    }
+}

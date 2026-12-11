@@ -1,0 +1,264 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "AKS Health and Monitoring Orchestrator",
+    "version": "2.2.0",
+    "description": "Complete read-only AKS orchestration API for cluster discovery, cluster status and details, cluster health, pod inventory and status, namespace listing, Kubernetes events, failed pod detection, evidence-based pod RCA, and node, pod and container CPU and memory monitoring through Azure Monitor Managed Prometheus."
+  },
+  "servers": [
+    {
+      "url": "https://prod-31.southindia.logic.azure.com"
+    }
+  ],
+  "paths": {
+    "/workflows/9fd13a29f62d4da4aea1130cad010613/triggers/When_an_HTTP_request_is_received/paths/invoke": {
+      "post": {
+        "operationId": "invoke_aks_health",
+        "summary": "Retrieve AKS cluster, pod, namespace, event, monitoring and RCA information",
+        "description": "Use exactly the operation requested by the user. Operation mapping: clusters discovers AKS clusters; clusterstatus retrieves cluster provisioning and power status; clusterdetails retrieves cluster details; getClusterHealth retrieves cluster health summaries; pods retrieves pod inventory; podstatus retrieves pod status; poddetails retrieves selected pod details; failedpods retrieves failed pods; namespaces retrieves observed namespaces; warningevents retrieves warning events; events retrieves Kubernetes events; clusterhealth and health retrieve health summaries; nodecpu and nodememory retrieve node metrics; podcpu and podmemory retrieve pod metrics; containercpu and containermemory retrieve container metrics; getpodrca retrieves fresh RCA evidence for one selected pod. For cluster-specific operations pass clusterName. For namespace-specific queries pass namespace. For getpodrca pass clusterName, namespace and resourceName. Never substitute one operation for another. Never execute remediation or modify infrastructure.",
+        "security": [
+          {
+            "LogicAppSignature": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "api-version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "default": "2016-10-01"
+            }
+          },
+          {
+            "name": "sp",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "default": "/triggers/When_an_HTTP_request_is_received/run"
+            }
+          },
+          {
+            "name": "sv",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "default": "1.0"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operation": {
+                    "type": "string",
+                    "description": "Exact operation to execute. Do not substitute or invent operation names.",
+                    "enum": [
+                      "clusters",
+                      "clusterstatus",
+                      "clusterdetails",
+                      "getClusterHealth",
+                      "pods",
+                      "podstatus",
+                      "poddetails",
+                      "failedpods",
+                      "namespaces",
+                      "warningevents",
+                      "events",
+                      "clusterhealth",
+                      "health",
+                      "nodecpu",
+                      "nodememory",
+                      "podcpu",
+                      "podmemory",
+                      "containercpu",
+                      "containermemory",
+                      "getpodrca"
+                    ]
+                  },
+                  "clusterName": {
+                    "type": "string",
+                    "description": "AKS cluster name. Pass for cluster-specific operations."
+                  },
+                  "subscriptionId": {
+                    "type": "string",
+                    "description": "Azure subscription ID when required by the selected workflow operation."
+                  },
+                  "resourceGroup": {
+                    "type": "string",
+                    "description": "Azure resource group when required by the selected workflow operation."
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "description": "Kubernetes namespace. Pass when required for namespace-specific pod, event or RCA queries."
+                  },
+                  "resourceName": {
+                    "type": "string",
+                    "description": "Specific Kubernetes resource name, particularly the exact pod name required by getpodrca and poddetails."
+                  },
+                  "detailLevel": {
+                    "type": "string",
+                    "description": "Requested response detail level when supported by the selected workflow operation.",
+                    "enum": [
+                      "summary",
+                      "detailed"
+                    ]
+                  }
+                },
+                "required": [
+                  "operation"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "AKS operation response containing the requested cluster, pod, namespace, event, monitoring or RCA information.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string"
+                    },
+                    "clusterName": {
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "podName": {
+                      "type": "string"
+                    },
+                    "clusterCount": {
+                      "type": "integer"
+                    },
+                    "requiresCluster": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "resultType": {
+                      "type": "string"
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "query": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "instruction": {
+                      "type": "string"
+                    },
+                    "availableClusters": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "clusters": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "clusterSummary": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "podIssues": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "warningEvents": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "evidence": {
+                      "type": "object",
+                      "properties": {
+                        "podInventory": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        },
+                        "events": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        },
+                        "containerLogs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "LogicAppSignature": {
+        "type": "apiKey",
+        "in": "query",
+        "name": "sig"
+      }
+    }
+  }
+}

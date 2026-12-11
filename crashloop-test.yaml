@@ -1,0 +1,18 @@
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: crashloop-test
+  namespace: ai-agent-poc
+  labels:
+    app: crashloop-test
+spec:
+  restartPolicy: Always
+  containers:
+    - name: crash-container
+      image: busybox:1.36
+      command:
+        - /bin/sh
+        - -c
+      args:
+        - "echo 'Simulated application failure'; sleep 5; exit 1"
